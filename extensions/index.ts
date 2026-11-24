@@ -230,9 +230,7 @@ export function withChineseSlash(current: AutocompleteProvider, aliases: AliasMa
       const query = (lines[0] ?? "").slice(1, col);
       const items = filterCatalog(catalog.items, query, aliases);
       if (items.length === 0) return null;
-      // prefix 用「/」开头、长度与「、」token 一致：
-      // 1) 底层 applyCompletion 能按 slash 命令定位插入点；
-      // 2) 列表回车后底层会 fall through 到提交，与原生 /命令 一致。
+      // prefix 用「/」开头、长度与「、」token 一致，让底层按斜杠命令定位并补全。
       return { items, prefix: `/${query}` } satisfies AutocompleteSuggestions;
     },
     applyCompletion(lines, line, col, item, prefix) {
@@ -252,12 +250,13 @@ export function withChineseSlash(current: AutocompleteProvider, aliases: AliasMa
 }
 
 /**
- * 编辑器子类，补上「、」与原生 `/` 之间的三处缺口：
+ * 编辑器子类，补上「、」与原生 `/` 之间的几处缺口：
  *
  * 1. 空格定形：`、名` + 空格 → 立刻变 `/name `，此后与原生完全一致，
  *    参数候选（如 `/model ` 的模型列表）照常由底层给出。
  * 2. IME 一次性上屏：`、设置` 整块落进编辑器时底层不会触发补全，这里补一次。
  * 3. 回车兜底：列表未开而直接回车时，把 `、名 参数` 重写为 `/name 参数`。
+ * 4. 候选确认：新版 Pi 只补全不提交顿号候选时，由此恢复一次回车执行。
  */
 class ChineseSlashEditor extends CustomEditor {
   private readonly kb: KeybindingsManager;
@@ -316,7 +315,28 @@ class ChineseSlashEditor extends CustomEditor {
       if (next !== undefined) this.setText(next);
     }
 
+    // 同一键既确认候选又提交输入时，沿用原生斜杠命令的交互。Tab 始终只补全。
+    const submitDunhaoCompletion =
+      line === 0 &&
+      this.isShowingAutocomplete() &&
+      !this.disableSubmit &&
+      TOKEN_RE.test(text.slice(0, col)) &&
+      this.kb.matches(data, "tui.select.confirm") &&
+      this.kb.matches(data, "tui.input.submit") &&
+      !this.kb.matches(data, "tui.input.tab");
+
     super.handleInput(data);
+
+    if (submitDunhaoCompletion && !this.isShowingAutocomplete()) {
+      const completed = this.getText();
+      const cursor = this.getCursor();
+      // Pi 1.6.0 检查补全前是否以 "/" 开头；顿号候选因此只会填入命令。
+      // 只有编辑器留下刚补全的斜杠命令时才补一次提交；旧版若已提交，输入框为空。
+      if (cursor.line === 0 && completed.startsWith("/") && completed.slice(cursor.col) === text.slice(col)) {
+        super.handleInput(data);
+        return;
+      }
+    }
 
     if (reshaped) {
       this.kickSuggestions();
